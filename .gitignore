@@ -1,0 +1,24 @@
+# ---- Python 虚拟环境(8.7G,可由 requirements 重建) ----
+.envs/
+
+# ---- 模型权重与训练产物(可重新下载/重新训练生成) ----
+*.pt
+*.part
+weights/
+runs/
+训练输出/
+
+# ---- 数据集(208M 图像二进制,建议另行备份,不进 git) ----
+数据集/
+
+# ---- 标注工具等大型可执行文件(可重新下载) ----
+tools/*.exe
+
+# ---- Python 缓存 ----
+__pycache__/
+*.py[cod]
+
+# ---- 本地会话配置 / 系统杂项 ----
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
