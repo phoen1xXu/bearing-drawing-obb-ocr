@@ -2,14 +2,15 @@
 
 用法：E:\\ClaudeFlies\\yoloOBB_OCR_qwenvl\\.envs\\det\\python.exe scripts\\step1_clean_annotations.py
 
-输入：数据集/标注原始图/*.json（X-AnyLabeling 四点 quadrilateral，类别不合并，共 3 类框格）
+输入：数据集/标注原始图/*.json（X-AnyLabeling 四点 quadrilateral，类别不合并）
+      数据集/标注原始图/labels.txt（类别清单唯一来源，按行序即类别 id）
 输出：数据集/标注黄金层/*.json（LabelMe 兼容，四点已规整为最小外接矩形，可回灌标注工具复核）
       数据集/标注黄金层/golden_summary.csv（逐框明细，供切片/旋转/统计复用）
       数据集/标注黄金层/样例图/<类别>__<图名>__<框序>.png（各类目检裁片）
       数据集/标注清洗报告.md
 
 约定（下游派生脚本共用，详见清洗报告）：
-- 类别：0=框格 1=框格1 2=框格2（按 labels.txt 顺序；基准符号首期不标）
+- 类别：id = labels.txt 行序；labels.txt 里定义但还没有标注的类别自动跳过（不入任何统计）
 - angle_deg：长边与图像 x 轴夹角，[0,180)，图像坐标系 y 向下、顺时针为正
 - w >= h：w 为长边、h 为短边；180° 正反不区分（OBB 自对称，转平后内容判定解决）
 """
@@ -26,7 +27,15 @@ SRC = ROOT / "数据集" / "标注原始图"
 DST = ROOT / "数据集" / "标注黄金层"
 REPORT = ROOT / "数据集" / "标注清洗报告.md"
 
-VALID_LABELS = ["框格", "框格1", "框格2"]
+def _load_labels() -> list[str]:
+    names = [ln.strip() for ln in (SRC / "labels.txt").read_text(encoding="utf-8").splitlines()
+             if ln.strip()]
+    if not names:
+        raise SystemExit("标注原始图/labels.txt 为空，至少要有一个类别")
+    return names
+
+
+VALID_LABELS = _load_labels()
 CLASS_ID = {name: i for i, name in enumerate(VALID_LABELS)}
 
 DEGEN_MIN_SIDE = 8.0   # px，短边低于此视为退化框
@@ -200,7 +209,8 @@ def write_report(json_files, unannotated, per_file, anomalies, dup_pairs,
 
     n_total = len(rows)
     L.append("## 一、总览\n")
-    L.append(f"- 输入 {len(json_files)} 个标注 JSON，规整后 {n_total} 个框全部保留，**三个类别不合并**（用户确认视觉特征有区别）。")
+    L.append(f"- 输入 {len(json_files)} 个标注 JSON，规整后 {n_total} 个框全部保留，**各类别不合并**"
+             f"（用户确认视觉特征有区别）。类别清单以 labels.txt 为准，共 {len(VALID_LABELS)} 个。")
     for lab in VALID_LABELS:
         n = sum(1 for r in rows if r["label"] == lab)
         L.append(f"  - `{lab}`：{n} 个（label_id={CLASS_ID[lab]}）")
@@ -238,10 +248,10 @@ def write_report(json_files, unannotated, per_file, anomalies, dup_pairs,
     L.append("")
 
     L.append("## 四、逐文件框数（标注一致性参考）\n")
-    L.append("| 图页 | 框格 | 框格1 | 框格2 | 合计 |")
-    L.append("|---|---|---|---|---|")
+    L.append("| 图页 | " + " | ".join(VALID_LABELS) + " | 合计 |")
+    L.append("|---|" + "---|" * (len(VALID_LABELS) + 1))
     for stem, cc, tot in per_file:
-        L.append(f"| {stem} | {cc['框格']} | {cc['框格1']} | {cc['框格2']} | {tot} |")
+        L.append(f"| {stem} | " + " | ".join(str(cc[lab]) for lab in VALID_LABELS) + f" | {tot} |")
     L.append("")
 
     L.append("## 五、异常清单\n")
@@ -272,7 +282,8 @@ def write_report(json_files, unannotated, per_file, anomalies, dup_pairs,
     L.append("")
 
     L.append("## 七、约定记录（下游共用）\n")
-    L.append("- 类别 id：0=框格、1=框格1、2=框格2；基准符号首期不标（见《标注操作指引》2026-09-02 范围调整）。")
+    L.append("- 类别 id：" + "、".join(f"{i}={n}" for i, n in enumerate(VALID_LABELS))
+             + "；labels.txt 定义但尚无标注的类别自动空缺，不占数据集类别位。")
     L.append("- 角度：长边与 x 轴夹角，[0,180)，y 向下顺时针为正；w≥h；180° 正反不区分。")
     L.append("- 黄金层 JSON 为 LabelMe 兼容格式（`attributes.orig_points` 保留规整前四点备查），可直接回灌 X-AnyLabeling 复核。")
     L.append("- 逐框明细见 `标注黄金层/golden_summary.csv`（cx/cy/w/h/angle + 四角点 + 位移）。")
