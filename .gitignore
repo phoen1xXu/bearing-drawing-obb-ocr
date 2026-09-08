@@ -22,3 +22,6 @@ __pycache__/
 .claude/settings.local.json
 Thumbs.db
 desktop.ini
+
+# ---- 标注可视化导出(可重新生成的大型产物) ----
+tools/*.zip
