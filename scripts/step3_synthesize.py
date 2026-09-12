@@ -9,10 +9,11 @@
 输出：images/train、labels/train 增量 `__cp*`（copy-paste）与 `__dg*`（退化副本）文件
       数据集/<name>/合成样例/（QC 叠加图）+ 数据集/<name>合成报告.md
 
-关键约定（2026-09-08 与用户商定的 v3 造数据方案）：
+关键约定（2026-09-08 与用户商定的 v3 造数据方案；2026-09-11 v4 修订缩放条款）：
 - 供体只取 train 划分页（val/test 实例像素不进 train，防泄漏）；旋转派生 tile 不做宿主
 - 掩膜贴图：只拷贝实例旋转矩形内像素（2px 膨胀+3x3 羽化），不夹带周边背景与邻近框
-- 不做任何缩放：线宽/字号与真实页一致；仅 90° 倍数整体旋转（k∈0..3）保图纸语义
+- 【v4 修订】原「不做任何缩放」改为：供体随宿主尺度家族等比缩放（INTER_AREA），同族才贴
+  ——s50/s33/s25/full 宿主只贴同步缩小后的供体，线宽/字号与宿主页保持一致；仅 90° 倍数整体旋转
 - 落点约束：距 tile 边≥12px、距既有框外接盒≥15px、落点区域≥97% 近白像素（空白处）
 - 类别配额按 v2 test 错误分析定向：框格1 补漏检、框格3/4 补稀有，其余少量
 - 退化只动光度不动几何（标签零改动）：JPEG/模糊/噪声/亮度对比度/gamma/暗角随机 1-2 项
@@ -30,6 +31,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from step2_build_dataset import SCALE_TIERS  # 尺度档唯一定义处，家族增益与 step2 实际一致
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -109,12 +112,48 @@ def rot90_points(pts: np.ndarray, k: int, w: int, h: int) -> np.ndarray:
     return np.stack([x, y], axis=1)
 
 
+def png_size(path: Path) -> tuple[int, int]:
+    """直读 PNG IHDR 宽高（免整图解码，页图 ~190MB）。"""
+    with open(path, "rb") as f:
+        head = f.read(24)
+    assert head[:8] == b"\x89PNG\r\n\x1a\n", f"不是 PNG: {path}"
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def family_gain(stem: str, page_dims: dict[str, tuple[int, int]]) -> float:
+    """宿主 tile 的尺度家族增益（与 step2 实际 gain 一致）。
+
+    命名：<page>__t.. =原生 1.0；<page>__s50__t.. = 0.5；<page>__full = 整页 letterbox
+    内容增益 1280/max(W,H)（step2 fullpage_view 同式）。
+    """
+    parts = stem.split("__")
+    tok = parts[1] if len(parts) > 1 else "native"
+    if tok == "full":
+        W, H = page_dims[parts[0]]
+        return 1280.0 / max(W, H)
+    return float(SCALE_TIERS.get(tok, 1.0))
+
+
 class Donor:
     __slots__ = ("cls", "patch", "mask", "corners", "uses")
 
     def __init__(self, cls, patch, mask, corners):
         self.cls, self.patch, self.mask, self.corners = cls, patch, mask, corners
         self.uses = 0
+
+
+def scaled_donor(d: Donor, g: float, memo: dict) -> Donor:
+    """供体按宿主家族增益缩放（patch INTER_AREA / mask 最近邻 / 四角同步），带记忆化。"""
+    if g == 1.0:
+        return d
+    key = (id(d), round(g, 4))
+    if key not in memo:
+        ph, pw = d.patch.shape[:2]
+        nw, nh = max(1, round(pw * g)), max(1, round(ph * g))
+        patch = cv2.resize(d.patch, (nw, nh), interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(d.mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+        memo[key] = Donor(d.cls, patch, mask, d.corners * g)
+    return memo[key]
 
 
 def extract_donors(train_pages, cls_id, needed, gold_by_page):
@@ -290,7 +329,7 @@ def main() -> None:
     plan = plan_instances(donors, needed, rng)
     print(f"供体就绪：{ {k: len(v) for k, v in sorted(donors.items())} }，贴图任务 {len(plan)} 个")
 
-    # 宿主 tile：仅原生 tile（不含 __r 派生与合成产物）
+    # 宿主 tile：全部尺度家族的基础 tile（不含 __r 派生与合成产物；家族从 __ 后第 1 段识别）
     tiles = sorted(p for p in img_dir.glob("*.png")
                    if "__r" not in p.stem and "__cp" not in p.stem and "__dg" not in p.stem)
     neg, pos = [], []
@@ -299,10 +338,18 @@ def main() -> None:
         (neg if not (lbl.exists() and lbl.read_text(encoding="utf-8").strip()) else pos).append(p)
     py_rng.shuffle(neg)
     py_rng.shuffle(pos)
-    print(f"宿主候选：原生 tile {len(tiles)}（负 {len(neg)} / 正 {len(pos)}）")
+    fam_of = lambda stem: (lambda tok: "native" if tok.startswith("t") else tok)(
+        stem.split("__")[1] if "__" in stem else "native")
+    fam_hist = Counter(fam_of(p.stem) for p in tiles)
+    print(f"宿主候选：基础 tile {len(tiles)}（负 {len(neg)} / 正 {len(pos)}），"
+          f"按家族 {dict(sorted(fam_hist.items()))}")
+
+    page_dims = {p.stem: png_size(p) for p in sorted((ROOT / "数据集" / "标注原始图").glob("*.png"))}
+    scale_memo: dict = {}
 
     TILE = 1280
     pasted: Counter = Counter()
+    pasted_fam: Counter = Counter()
     host_load: Counter = Counter()
     cache: dict[str, tuple[Path, np.ndarray, list, list]] = {}  # stem → (path, img, quads, occ)
 
@@ -337,19 +384,22 @@ def main() -> None:
                     continue
                 cache[host.stem] = (host, img, read_gt_quads(lbl_dir / (host.stem + ".txt"), TILE), [])
             _, img, quads, occ = cache[host.stem]
+            g = family_gain(host.stem, page_dims)
+            dd = scaled_donor(d, g, scale_memo)  # v4：供体随宿主尺度家族等比缩放，同族才贴
             k = int(rng.integers(0, 4))
-            pw, ph = d.patch.shape[1], d.patch.shape[0]
+            pw, ph = dd.patch.shape[1], dd.patch.shape[0]
             if k % 2:
                 pw, ph = ph, pw
             spot = find_spot(img, quads, pw, ph, occ, rng)
             if spot is None:
                 continue
             x0, y0 = spot
-            corners = paste(img, d, k, x0, y0)
+            corners = paste(img, dd, k, x0, y0)
             quads.append((d.cls, corners))
             occ.append((x0, y0, x0 + pw, y0 + ph))
             host_load[host.stem] += 1
             pasted[id2name[d.cls]] += 1
+            pasted_fam[fam_of(host.stem)] += 1
             if host_load[host.stem] >= MAX_PER_TILE:
                 flush(host.stem)
             placed = True
@@ -390,11 +440,13 @@ def main() -> None:
     L.append("## 配额与实际\n\n| 类别 | 配额 | 实际贴入 |\n|---|---|---|")
     for cname, n in needed.items():
         L.append(f"| {cname} | {n} | {pasted.get(cname, 0)} |")
-    L.append(f"\n- 宿主 tile：{len(host_load)} 个（贴入位 {sum(host_load.values())}，上限 2 位/个）")
+    L.append(f"\n- 宿主 tile：{len(host_load)} 个（贴入位 {sum(host_load.values())}，上限 2 位/个），"
+             f"按尺度家族 {dict(sorted(pasted_fam.items()))}")
     L.append(f"- 贴图失败（无合法落点）：{fail} 个")
-    L.append(f"- 退化副本：{dg_done} 张（正 tile 光度退化，标签不变）")
+    L.append(f"- 退化副本：{dg_done} 张（正 tile 光度退化，标签不变；宿主池含全部尺度家族）")
     L.append(f"- 复跑清理旧产物：{removed} 个文件")
-    L.append("\n约定：合成只进 train；val/test 全真实零合成；step2 --force 重建后须重跑本脚本。")
+    L.append("\n约定：合成只进 train；val/scaleval/test 全真实零合成；"
+             "v4 起供体随宿主尺度家族等比缩放（同族才贴）；step2 --force 重建后须重跑本脚本。")
     if not args.dry_run:
         (ROOT / "数据集" / f"{args.name}合成报告.md").write_text("\n".join(L), encoding="utf-8")
     print(f"完成。QC 样例：{qc_dir}")
