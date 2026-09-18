@@ -23,5 +23,12 @@ __pycache__/
 Thumbs.db
 desktop.ini
 
+# ---- IDE 个人配置 ----
+.idea/
+.vscode/
+
+# ---- 训练迁移包（815M 数据副本，供训练机使用，不进 git） ----
+v4训练迁移包/
+
 # ---- 标注可视化导出(可重新生成的大型产物) ----
 tools/*.zip
