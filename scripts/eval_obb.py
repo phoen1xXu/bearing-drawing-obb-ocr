@@ -32,6 +32,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--split", choices=["test", "val"], default="test", help="评估哪个 split（默认 test）")
     p.add_argument("--viz", action="store_true", help="推理看图模式（默认是指标评估模式）")
     p.add_argument("--source", default=None, help="看图的图片目录（缺省=数据集/<name>/images/test）")
+    p.add_argument("--data", default="", help="覆盖 data.yaml（相对项目根，如 数据集/v4/data_scaleval.yaml 尺度档评测）")
     p.add_argument("--conf", type=float, default=0.25)
     p.add_argument("--max-imgs", type=int, default=20, help="看图模式只推理前 N 张（0=全部）")
     return p.parse_args()
@@ -87,7 +88,12 @@ def write_eval_report(run_dir: Path, split: str, weights: Path, metrics, names: 
 def main() -> None:
     args = parse_args()
     run_dir = RUNS_DIR / f"{args.name}_s_1280"
-    data = ROOT / "数据集" / args.name / "data.yaml"
+    data = Path(args.data)
+    if args.data and not data.is_absolute():
+        data = ROOT / data
+    if not args.data:
+        data = ROOT / "数据集" / args.name / "data.yaml"
+    tag = f"scaleval_{args.split}" if args.data else args.split  # 报告/输出目录用，防覆盖原生 val 报告
     weights = resolve_weights(run_dir, args.weights)
     assert weights.exists(), f"找不到权重 {weights}（先训练，或用 --weights 指向 .pt 路径）"
     assert data.exists(), f"找不到 {data}（先跑 step2_build_dataset.py --name {args.name}）"
@@ -101,16 +107,16 @@ def main() -> None:
 
     if not args.viz:  # ---- 指标评估 ----
         metrics = model.val(data=str(data), split=args.split, imgsz=1280, device=0,
-                            plots=True, project=str(run_dir), name=f"评估_{args.split}_{ts}")
+                            plots=True, project=str(run_dir), name=f"评估_{tag}_{ts}")
         out_dir = Path(metrics.save_dir)
-        print(f"\n=== {args.split} 集评估（{weights.name}） ===")
+        print(f"\n=== {tag} 评估（{weights.name}） ===")
         print(f"总体：{metrics.results_dict}")
         tbl = per_class_table(metrics, model.names)
         if tbl:
             print("逐类：")
             for nm, p, r, a50, a in tbl:
                 print(f"  {nm}: P={p:.2f} R={r:.2f} AP50={a50:.2f} AP50-95={a:.2f}")
-        report = write_eval_report(run_dir, args.split, weights, metrics, model.names, out_dir)
+        report = write_eval_report(run_dir, tag, weights, metrics, model.names, out_dir)
         print(f"图与曲线：{out_dir}\n报告：{report}")
         return
 

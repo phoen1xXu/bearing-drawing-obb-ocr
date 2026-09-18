@@ -87,7 +87,8 @@ def resolve_model(name_or_path: str) -> str:
 def auto_init(name: str) -> str:
     """热启动：取其他版本 run 里 mtime 最新的 best.pt；没有就回落 COCO 预训练。"""
     cands = [p for p in sorted(RUNS_DIR.glob("*_s_1280/weights/best.pt"))
-             if p.parent.parent != run_dir(name)]
+             if "_smoke" not in p.parent.parent.name  # 冒烟目录（2轮过流程）不算"上一版"
+             and p.parent.parent != run_dir(name)]
     if not cands:
         return COCO_MODEL
     latest = max(cands, key=lambda p: p.stat().st_mtime)

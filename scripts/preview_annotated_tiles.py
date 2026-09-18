@@ -87,7 +87,7 @@ def main() -> None:
         return not any(stem.endswith(s) for s in ("__r90", "__r180", "__r270")) \
             and "__cp" not in stem and "__dg" not in stem
 
-    out_dir = Path(args.out) if args.out else ROOT / "训练输出" / f"{args.name}标注预览"
+    out_dir = ROOT / args.out if args.out else ROOT / "训练输出" / f"{args.name}标注预览"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total = 0
